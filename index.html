@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>통합 Tetris 게임</title>
+    
+    <style>
+        /* CSS 스타일링 */
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            background-color: #282c34;
+            color: white;
+            font-family: Arial, sans-serif;
+        }
+
+        #game-container {
+            display: flex;
+            gap: 20px;
+            padding: 20px;
+            border: 2px solid #555;
+            background-color: #383c44;
+            border-radius: 8px;
+        }
+
+        #board {
+            border: 5px solid #000;
+            background-color: #111;
+        }
+
+        #info {
+            width: 150px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        #info h1 {
+            text-align: center;
+            color: #00f0f0;
+            margin-top: 0;
+        }
+
+        #next-piece-display {
+            width: 100%;
+            height: 100px;
+            background-color: #222;
+            border: 2px solid #555;
+            margin-bottom: 20px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            flex-direction: column;
+            border-radius: 4px;
+        }
+        
+        #next-piece-display p {
+            margin: 0 0 5px 0;
+            font-weight: bold;
+        }
+
+        #next-canvas {
+            border: 1px solid #444;
+        }
+
+        .score-info p {
+            font-size: 1.2em;
+            margin: 5px 0;
+        }
+
+        button {
+            padding: 10px;
+            background-color: #00f0f0;
+            color: #111;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 1.1em;
+            font-weight: bold;
+            transition: background-color 0.2s;
+        }
+
+        button:hover {
+            background-color: #00cccc;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <canvas id="board"></canvas>
+        
+        <div id="info">
+            <h1>TETRIS</h1>
+            
+            <div id="next-piece-display">
+                <p>NEXT</p>
+                <canvas id="next-canvas"></canvas>
+            </div>
+            
+            <div class="score-info">
+                <p>Score: <span id="score">0</span></p>
+                <p>Lines: <span id="lines">0</span></p>
+            </div>
+            
+            <button id="start-button">Start Game</button>
+        </div>
+    </div>
+
+    <script>
+        // JavaScript 게임 로직 시작
+        
+        // --- 1. 상수 정의 ---
+        const COLS = 10;
+        const ROWS = 20;
+        const BLOCK_SIZE = 30; // 픽셀 크기
+        const COLOR_MAPPING = [
+            '#000000', // 0: 빈 공간
+            '#00FFFF', // I (Cyan)
+            '#0000FF', // J (Blue)
+            '#FFA500', // L (Orange)
+            '#FFFF00', // O (Yellow)
+            '#008000', // S (Green)
+            '#800080', // T (Purple)
+            '#FF0000', // Z (Red)
+        ];
+
+        // 테트로미노 정의 (7가지 모양)
+        const SHAPES = [
+            [[0,0,0,0], [1,1,1,1], [0,0,0,0], [0,0,0,0]], // I
+            [[2,0,0], [2,2,2], [0,0,0]], // J
+            [[0,0,3], [3,3,3], [0,0,0]], // L
+            [[4,4], [4,4]], // O
+            [[0,5,5], [5,5,0], [0,0,0]], // S
+            [[0,6,0], [6,6,6], [0,0,0]], // T
+            [[7,7,0], [0,7,7], [0,0,0]], // Z
+        ];
+        
+        // --- 2. 전역 변수 설정 ---
+        const canvas = document.getElementById('board');
+        const ctx = canvas.getContext('2d');
+        const nextCanvas = document.getElementById('next-canvas');
+        const nextCtx = nextCanvas.getContext('2d');
+        const scoreElement = document.getElementById('score');
+        const linesElement = document.getElementById('lines');
+        const startButton = document.getElementById('start-button');
+        
+        // Canvas 크기 설정
+        canvas.width = COLS * BLOCK_SIZE;
+        canvas.height = ROWS * BLOCK_SIZE;
+        nextCanvas.width = 4 * BLOCK_SIZE;
+        nextCanvas.height = 4 * BLOCK_SIZE;
+
+        let board;
+        let currentPiece;
+        let nextPiece;
+        let score = 0;
+        let lines = 0;
+        let gameLoopId;
+        let dropInterval = 1000; // 1000ms (1초) 마다 하강
+        let lastTime = 0;
+        
+        // 키 입력 매핑
+        const KEY = {
+            LEFT: 37,
+            UP: 38,
+            RIGHT: 39,
+            DOWN: 40,
+            SPACE: 32 // 빠른 하강 (하드 드롭)
+        };
+        
+        // --- 3. 클래스 정의 (Piece) ---
+        class Piece {
+            constructor(shape, ctx, x = 3, y = 0) {
+                this.shape = shape;
+                this.colorIndex = shape[0][0]; // 블록의 색상/종류 인덱스
+                this.ctx = ctx;
+                this.x = x; // 보드 상의 x 위치 (열)
+                this.y = y; // 보드 상의 y 위치 (행)
+            }
+
+            draw() {
+                this.ctx.fillStyle = COLOR_MAPPING[this.colorIndex];
+                this.shape.forEach((row, r) => {
+                    row.forEach((value, c) => {
+                        if (value) {
+                            // (x + c) * BLOCK_SIZE : 캔버스 X 좌표
+                            // (y + r) * BLOCK_SIZE : 캔버스 Y 좌표
+                            this.ctx.fillRect(
+                                (this.x + c) * BLOCK_SIZE,
+                                (this.y + r) * BLOCK_SIZE,
+                                BLOCK_SIZE - 1,
+                                BLOCK_SIZE - 1
+                            );
+                        }
+                    });
+                });
+            }
+            
+            // 한 칸 아래로 이동
+            moveDown() {
+                this.y++;
+            }
+
+            // 왼쪽으로 이동
+            moveLeft() {
+                this.x--;
+            }
+
+            // 오른쪽으로 이동
+            moveRight() {
+                this.x++;
+            }
+            
+            // 시계 방향 회전
+            rotate() {
+                // 행렬 전치 (transpose)
+                for (let r = 0; r < this.shape.length; r++) {
+                    for (let c = 0; c < r; c++) {
+                        [this.shape[r][c], this.shape[c][r]] = [this.shape[c][r], this.shape[r][c]];
+                    }
+                }
+
+                // 각 행을 역순으로 뒤집기 (reverse)
+                this.shape.forEach(row => row.reverse());
+            }
+        }
+        
+        // --- 4. 게임 보드 관련 함수 ---
+        
+        // 보드 초기화: 0으로 채워진 COLS x ROWS 행렬 생성
+        function initBoard() {
+            return Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+        }
+        
+        // 새로운 블록을 무작위로 생성하여 반환
+        function getNewPiece(ctx) {
+            const index = Math.floor(Math.random() * SHAPES.length);
+            // 깊은 복사 (Deep copy)를 통해 원본 SHAPES를 보호
+            const shapeMatrix = JSON.parse(JSON.stringify(SHAPES[index])); 
+            return new Piece(shapeMatrix, ctx);
+        }
+        
+        // 충돌 감지: 이동/회전이 가능한지 확인
+        function isValid(piece, dx = 0, dy = 0) {
+            for (let r = 0; r < piece.shape.length; r++) {
+                for (let c = 0; c < piece.shape[r].length; c++) {
+                    // 블록 조각이 없는 경우 건너뛰기
+                    if (!piece.shape[r][c]) continue; 
+
+                    const newX = piece.x + c + dx;
+                    const newY = piece.y + r + dy;
+
+                    // 1. 벽을 벗어나는지 확인
+                    if (newX < 0 || newX >= COLS || newY >= ROWS) {
+                        return false;
+                    }
+
+                    // 2. 바닥을 벗어나는지 확인 (y가 음수인 경우는 블록 생성 시점이므로 허용)
+                    if (newY < 0) continue;
+                    
+                    // 3. 이미 채워진 보드 블록과 충돌하는지 확인
+                    if (board[newY][newX]) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        // 블록을 보드에 병합 (떨어짐 확정)
+        function mergePiece() {
+            currentPiece.shape.forEach((row, r) => {
+                row.forEach((value, c) => {
+                    if (value) {
+                        // 보드에 블록의 색상/종류 인덱스 기록
+                        board[currentPiece.y + r][currentPiece.x + c] = value; 
+                    }
+                });
+            });
+            clearLines();
+            currentPiece = nextPiece; // 다음 블록을 현재 블록으로 가져옴
+            nextPiece = getNewPiece(nextCtx); // 새로운 다음 블록 생성
+            
+            // 다음 블록 표시 업데이트
+            drawNextPiece(); 
+
+            // 새 블록이 시작하자마자 충돌하면 게임 오버
+            if (!isValid(currentPiece)) {
+                gameOver();
+            }
+        }
+        
+        // 가득 찬 줄 제거 및 점수 업데이트
+        function clearLines() {
+            let linesCleared = 0;
+            
+            for (let r = ROWS - 1; r >= 0; r--) {
+                // 현재 행이 꽉 찼는지 (0이 없는지) 확인
+                if (board[r].every(cell => cell !== 0)) {
+                    linesCleared++;
+                    
+                    // 줄 제거: 해당 행을 삭제하고, 맨 위에 새로운 빈 행을 추가
+                    board.splice(r, 1);
+                    board.unshift(Array(COLS).fill(0));
+                    
+                    // splice로 인해 배열 길이가 줄었으므로 인덱스를 다시 검사하기 위해 r을 증가
+                    r++; 
+                }
+            }
+            
+            if (linesCleared > 0) {
+                // 점수 계산 (일반적인 Tetris 규칙)
+                const scoreTable = [0, 40, 100, 300, 1200];
+                score += scoreTable[linesCleared];
+                lines += linesCleared;
+                
+                // 레벨 업에 따라 드롭 속도 증가 (간단하게 구현)
+                dropInterval = Math.max(100, 1000 - (lines / 10) * 50); 
+                
+                // 점수 및 줄 수 업데이트
+                scoreElement.textContent = score;
+                linesElement.textContent = lines;
+            }
+        }
+
+        // --- 5. 렌더링 함수 ---
+        
+        // 보드 및 모든 블록 그리기
+        function drawBoard() {
+            // 보드 배경 지우기
+            ctx.clearRect(0, 0, canvas.width, canvas.height); 
+            
+            // 보드에 고정된 블록 그리기
+            board.forEach((row, r) => {
+                row.forEach((value, c) => {
+                    if (value) {
+                        ctx.fillStyle = COLOR_MAPPING[value];
+                        ctx.fillRect(c * BLOCK_SIZE, r * BLOCK_SIZE, BLOCK_SIZE - 1, BLOCK_SIZE - 1);
+                    }
+                });
+            });
+
+            // 현재 움직이는 블록 그리기
+            if (currentPiece) {
+                currentPiece.draw();
+            }
+        }
+        
+        // 다음 블록 미리보기 그리기
+        function drawNextPiece() {
+            nextCtx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
+            // nextPiece가 중앙에 오도록 임시 위치 조정
+            const tempPiece = new Piece(nextPiece.shape, nextCtx, 0, 0); 
+            tempPiece.x = Math.floor((4 - nextPiece.shape[0].length) / 2);
+            tempPiece.y = Math.floor((4 - nextPiece.shape.length) / 2);
+            tempPiece.draw();
+        }
+
+        // --- 6. 게임 루프 및 컨트롤러 ---
+        
+        // 메인 게임 루프 (requestAnimationFrame 사용)
+        function gameLoop(time = 0) {
+            const deltaTime = time - lastTime;
+            lastTime = time;
+            
+            // 지정된 dropInterval 마다 블록을 한 칸 하강
+            if (deltaTime > dropInterval) {
+                drop();
+                lastTime = time; // 하강 후 시간 초기화
+            }
+            
+            drawBoard(); // 매 프레임마다 보드 그리기
+            gameLoopId = requestAnimationFrame(gameLoop);
+        }
+        
+        // 블록을 한 칸 하강시키고 충돌 시 병합
+        function drop() {
+            if (isValid(currentPiece, 0, 1)) {
+                currentPiece.moveDown();
+            } else {
+                mergePiece();
+            }
+        }
+        
+        // 키보드 이벤트 핸들러
+        document.addEventListener('keydown', (e) => {
+            if (!currentPiece) return; // 게임 시작 전/종료 후에는 동작 안함
+
+            switch (e.keyCode) {
+                case KEY.LEFT:
+                    if (isValid(currentPiece, -1, 0)) currentPiece.moveLeft();
+                    break;
+                case KEY.RIGHT:
+                    if (isValid(currentPiece, 1, 0)) currentPiece.moveRight();
+                    break;
+                case KEY.DOWN:
+                    // 소프트 드롭 (바로 아래로 이동하며 점수 추가 가능)
+                    drop();
+                    break;
+                case KEY.UP:
+                    // 회전 시도. 회전 후 충돌하는지 확인 후 적용
+                    const prevShape = JSON.parse(JSON.stringify(currentPiece.shape));
+                    currentPiece.rotate();
+                    if (!isValid(currentPiece)) {
+                        // 유효하지 않으면 이전 모양으로 복원
+                        currentPiece.shape = prevShape; 
+                    }
+                    break;
+                case KEY.SPACE:
+                    // 하드 드롭 (바닥까지 한번에)
+                    while(isValid(currentPiece, 0, 1)) {
+                        currentPiece.moveDown();
+                    }
+                    mergePiece();
+                    break;
+            }
+            // 키 입력 시 즉시 화면 업데이트
+            drawBoard(); 
+        });
+        
+        // --- 7. 게임 제어 함수 ---
+        
+        function startGame() {
+            // 상태 초기화
+            board = initBoard();
+            score = 0;
+            lines = 0;
+            scoreElement.textContent = score;
+            linesElement.textContent = lines;
+            dropInterval = 1000;
+            
+            // 블록 생성
+            currentPiece = getNewPiece(ctx);
+            nextPiece = getNewPiece(nextCtx);
+            drawNextPiece();
+            
+            // 기존 게임 루프가 있다면 취소
+            if (gameLoopId) {
+                cancelAnimationFrame(gameLoopId);
+            }
+            
+            // 새로운 게임 루프 시작
+            gameLoop();
+            
+            startButton.textContent = "Restart Game";
+            startButton.onclick = startGame; // 재시작 설정
+        }
+
+        function gameOver() {
+            cancelAnimationFrame(gameLoopId);
+            currentPiece = null; // 블록 멈춤
+            nextCtx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = 'red';
+            ctx.font = '48px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('GAME OVER', canvas.width / 2, canvas.height / 2);
+            startButton.textContent = "Play Again";
+        }
+        
+        // --- 초기화 및 시작 ---
+        startButton.onclick = startGame; // 시작 버튼에 함수 연결
+        
+        // 초기 화면을 그리기 위해 한번 호출
+        drawBoard(); 
+        
+    </script>
+</body>
+</html>
